@@ -13,4 +13,3 @@ routes = [
 
 [vars]
 MAIN_SITE_URL = "https://www.kurs.ing"
-GUIDE_SITE_URL = "https://www.kurs.ing/guide"

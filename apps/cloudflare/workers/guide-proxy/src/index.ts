@@ -10,6 +10,7 @@ interface Env {
 
 const GUIDE_PREFIX = '/guide';
 const GUIDE_RUM_PATH = `${GUIDE_PREFIX}/__rum`;
+const COURSE_CATALOG_URL = 'https://www.kurs.ing/kurs';
 
 function withSecurityHeaders(headers: Headers): Headers {
   return applySecurityHeaders(headers);
@@ -55,19 +56,21 @@ function responseWithBody(body: string, contentType: string): Response {
   });
 }
 
-function redirectToGuide(incomingUrl: URL): Response | null {
-  if (incomingUrl.pathname === `${GUIDE_PREFIX}/`) {
-    return Response.redirect(new URL(GUIDE_PREFIX, incomingUrl).toString(), 308);
+function redirectGuideRoot(incomingUrl: URL): Response | null {
+  if (incomingUrl.pathname !== GUIDE_PREFIX && incomingUrl.pathname !== `${GUIDE_PREFIX}/`) {
+    return null;
   }
 
-  return null;
+  const targetUrl = new URL(COURSE_CATALOG_URL);
+  targetUrl.search = incomingUrl.search;
+  return Response.redirect(targetUrl.toString(), 308);
 }
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const incomingUrl = new URL(request.url);
 
-    const redirectResponse = redirectToGuide(incomingUrl);
+    const redirectResponse = redirectGuideRoot(incomingUrl);
     if (redirectResponse) {
       ctx.waitUntil(
         logEdgeRequestTelemetry(env, {
@@ -287,9 +290,9 @@ function isSoftFallbackHtml(html: string, incomingUrl: URL): boolean {
 
 async function mergeSitemapXml(db: D1Database, staticXml: string): Promise<string> {
   const edgeArticles = await listEdgeArticles(db);
-  if (!edgeArticles.length) return staticXml;
-
-  const existingEntries = [...staticXml.matchAll(/<url>([\s\S]*?)<\/url>/g)].map((match) => match[1] ?? '');
+  const existingEntries = [...staticXml.matchAll(/<url>([\s\S]*?)<\/url>/g)]
+    .map((match) => match[1] ?? '')
+    .filter((entry) => !isGuideRootSitemapEntry(entry));
   const existingLocs = new Set([...staticXml.matchAll(/<loc>(.*?)<\/loc>/g)].map((match) => match[1]));
   const mergedEntries = [...existingEntries];
 
@@ -306,6 +309,19 @@ async function mergeSitemapXml(db: D1Database, staticXml: string): Promise<strin
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${mergedEntries.map((entry) => `  <url>${entry}</url>`).join('\n')}
 </urlset>`;
+}
+
+function isGuideRootSitemapEntry(entry: string): boolean {
+  const loc = entry.match(/<loc>(.*?)<\/loc>/)?.[1]?.trim();
+  if (!loc) return false;
+
+  try {
+    const url = new URL(loc);
+    const pathname = url.pathname.replace(/\/+$/, '') || '/';
+    return url.hostname === 'www.kurs.ing' && pathname === GUIDE_PREFIX;
+  } catch {
+    return false;
+  }
 }
 
 async function mergeRssXml(db: D1Database, staticXml: string): Promise<string> {
