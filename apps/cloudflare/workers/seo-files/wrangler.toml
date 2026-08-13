@@ -13,3 +13,4 @@ routes = [
 
 [vars]
 MAIN_SITE_URL = "https://www.kurs.ing"
+STATIC_SITE_ORIGIN = "https://kurs-ing-static.pages.dev"

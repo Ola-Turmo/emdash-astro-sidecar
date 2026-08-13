@@ -1,5 +1,6 @@
 interface Env {
   MAIN_SITE_URL: string;
+  STATIC_SITE_ORIGIN: string;
 }
 
 function xmlResponse(body: string): Response {
@@ -22,6 +23,17 @@ function textResponse(body: string): Response {
   });
 }
 
+function sitemapError(message: string): Response {
+  return new Response(message, {
+    status: 502,
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+}
+
 function renderRobots(mainSiteUrl: string): string {
   return `User-agent: *
 Allow: /
@@ -30,49 +42,40 @@ Sitemap: ${mainSiteUrl}/sitemap.xml
 `;
 }
 
-function renderMainSitemap(mainSiteUrl: string): string {
-  const publicPaths = [
-    '/',
-    '/kurs',
-    '/etablererproven',
-    '/skjenkebevilling',
-    '/salgsbevilling',
-    '/kurs/servering-og-bevilling',
-    '/kurs/mattrygghet-og-internkontroll',
-    '/kurs/hms',
-    '/kurs/kunstig-intelligens-for-skole',
-    '/kurs/kunstig-intelligens-for-jurister',
-    '/kurs/bevillingspakke',
-    '/ik-mat-start',
-    '/allergenhandtering',
-    '/haccp-i-praksis',
-    '/kurs/serveringsstedets-compliance-akademi',
-    '/tobakkssalg-og-internkontroll',
-    '/hms-kurs-for-ledere-og-arbeidsgivere',
-    '/brannsikkerhet-for-serveringsbedrifter',
-    '/ki-for-laerere-i-norsk-barneskole',
-    '/ki-for-laerere-i-norsk-ungdomsskole',
-    '/ki-for-laerere-i-norsk-videregaende-skole',
-    '/ki-for-norske-advokater',
-    '/ki-for-jurister-i-norsk-offentlig-virksomhet',
-    '/metode-og-kilder',
-    '/kontakt-oss',
-    '/kjopsbetingelser',
-    '/personvern',
-    '/informasjonskapsler',
-  ];
-  const pages = publicPaths.map((pathname) => new URL(pathname, `${mainSiteUrl}/`).toString());
+async function fetchMainSitemap(env: Env): Promise<Response> {
+  const originUrl = new URL('/sitemap.xml', `${env.STATIC_SITE_ORIGIN.replace(/\/$/, '')}/`);
+  let upstream: Response;
+  try {
+    upstream = await fetch(originUrl, {
+      headers: {
+        accept: 'application/xml,text/xml;q=0.9,*/*;q=0.1',
+      },
+    });
+  } catch {
+    return sitemapError('Sitemap origin unavailable');
+  }
 
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${pages
-  .map(
-    (url) => `  <url>
-    <loc>${url}</loc>
-  </url>`,
-  )
-  .join('\n')}
-</urlset>`;
+  if (!upstream.ok) {
+    return sitemapError('Sitemap origin unavailable');
+  }
+
+  const body = await upstream.text();
+  const contentType = upstream.headers.get('content-type') || '';
+  const locations = [...body.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
+  const canonicalPrefix = `${env.MAIN_SITE_URL.replace(/\/$/, '')}/`;
+  const isValid =
+    /^(?:application|text)\/xml(?:\s*;|$)/i.test(contentType) &&
+    /^\s*<\?xml\b[^>]*>\s*<urlset\s+[^>]*xmlns=["']http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9["'][^>]*>/i.test(body) &&
+    /<\/urlset>\s*$/i.test(body) &&
+    locations.length > 0 &&
+    locations.length === new Set(locations).size &&
+    locations.every((location) => location === env.MAIN_SITE_URL || location.startsWith(canonicalPrefix));
+
+  if (!isValid) {
+    return sitemapError('Invalid sitemap origin response');
+  }
+
+  return xmlResponse(body);
 }
 
 function renderSitemapIndex(mainSiteUrl: string): string {
@@ -93,7 +96,7 @@ export default {
     }
 
     if (url.pathname === '/sitemap.xml') {
-      return xmlResponse(renderMainSitemap(env.MAIN_SITE_URL));
+      return fetchMainSitemap(env);
     }
 
     if (url.pathname === '/sitemap-index.xml') {
