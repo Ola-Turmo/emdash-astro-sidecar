@@ -25,7 +25,6 @@ function textResponse(body: string): Response {
 function renderRobots(mainSiteUrl: string): string {
   return `User-agent: *
 Allow: /
-Disallow: /min-side
 
 Sitemap: ${mainSiteUrl}/sitemap.xml
 `;
@@ -56,6 +55,7 @@ function renderMainSitemap(mainSiteUrl: string): string {
     '/ki-for-laerere-i-norsk-videregaende-skole',
     '/ki-for-norske-advokater',
     '/ki-for-jurister-i-norsk-offentlig-virksomhet',
+    '/metode-og-kilder',
     '/kontakt-oss',
     '/kjopsbetingelser',
     '/personvern',
