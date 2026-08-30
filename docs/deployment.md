@@ -108,7 +108,15 @@ The root host is now protected by two dedicated workers:
 - `router-worker` for `www.kurs.ing/*`
 - `kurs-ing-apex-site-proxy` for `kurs.ing/*`
 
-Both proxy the landing-page host to `https://new.kurs.ing` and explicitly bypass:
+`router-worker` serves the canonical `www.kurs.ing` storefront. The apex
+compatibility worker does not proxy ordinary requests to the migration origin:
+it returns a `308` redirect to the matching `https://www.kurs.ing` URL, preserving
+the path and query string. This includes app, API, JavaScript, JSON, course-book,
+and audiobook paths, so an old apex URL cannot receive an HTML fallback from
+`new.kurs.ing`. The redirect is `no-store` and uses a fixed canonical hostname.
+
+The apex worker explicitly bypasses these sidecar/SEO paths, which remain owned
+by their existing route workers:
 
 - `/guide`
 - `/kommune`

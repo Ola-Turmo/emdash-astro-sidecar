@@ -8,6 +8,7 @@ interface Env {
 
 const PASSTHROUGH_PREFIXES = ['/guide', '/kommune'];
 const PASSTHROUGH_EXACT = ['/robots.txt', '/sitemap.xml', '/sitemap-index.xml'];
+const CANONICAL_HOST = 'www.kurs.ing';
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -17,20 +18,30 @@ export default {
       return fetch(request);
     }
 
-    const targetUrl = new URL(incomingUrl.pathname + incomingUrl.search, env.ROOT_SITE_ORIGIN);
-    const upstream = await fetch(targetUrl.toString(), {
-      method: request.method,
-      headers: buildUpstreamHeaders(request),
-      body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
-      redirect: 'manual',
-    });
-
-    const headers = applySecurityHeaders(new Headers(upstream.headers));
-    headers.set('x-emdash-root-proxy', 'apex-site');
-    headers.set('cache-control', headers.get('cache-control') ?? 'public, max-age=0, must-revalidate');
-    const response = new Response(upstream.body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
+    // The apex host is a compatibility entry point, not the storefront origin.
+    // Redirect ordinary app, API, asset, course, and media requests to the
+    // canonical host instead of proxying them to the migration Pages origin.
+    // That origin can return an HTML fallback for missing assets, which makes
+    // browsers report a misleading course-load failure. A fixed hostname is
+    // used deliberately so the incoming Host header cannot influence the
+    // redirect target. 308 preserves POST semantics for API callers.
+    // Clone the parsed request URL before replacing its host. Building a URL
+    // from a pathname string would treat a path beginning with `//` as an
+    // authority and could create an unintended open redirect.
+    const targetUrl = new URL(incomingUrl.toString());
+    targetUrl.protocol = 'https:';
+    targetUrl.hostname = CANONICAL_HOST;
+    targetUrl.port = '';
+    targetUrl.username = '';
+    targetUrl.password = '';
+    const headers = applySecurityHeaders(new Headers({
+      location: targetUrl.toString(),
+      'cache-control': 'no-store',
+      'x-emdash-root-proxy': 'apex-site',
+    }));
+    const response = new Response(null, {
+      status: 308,
+      statusText: 'Permanent Redirect',
       headers,
     });
     ctx.waitUntil(
@@ -48,25 +59,4 @@ export default {
 function shouldPassthrough(pathname: string): boolean {
   if (PASSTHROUGH_EXACT.includes(pathname)) return true;
   return PASSTHROUGH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
-}
-
-function buildUpstreamHeaders(request: Request): Headers {
-  const headers = new Headers();
-  const passthrough = [
-    'accept',
-    'accept-encoding',
-    'accept-language',
-    'cache-control',
-    'content-type',
-    'if-modified-since',
-    'if-none-match',
-    'user-agent',
-  ];
-
-  for (const name of passthrough) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
-
-  return headers;
 }

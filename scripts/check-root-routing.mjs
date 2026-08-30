@@ -82,19 +82,29 @@ console.log(`Root routing guard passed${runLiveChecks ? ' (live + static)' : ' (
 async function runLiveAssertions(activeSite, outputFindings) {
   const wwwUrl = activeSite.brand.mainSiteUrl;
   const apexUrl = wwwUrl.replace('https://www.', 'https://');
-  const [wwwResponse, apexResponse] = await Promise.all([fetch(wwwUrl), fetch(apexUrl)]);
+  const [wwwResponse, apexResponse] = await Promise.all([
+    fetch(wwwUrl),
+    fetch(apexUrl, { redirect: 'manual' }),
+  ]);
 
   if (wwwResponse.status !== 200) {
     outputFindings.push(`www root live check returned HTTP ${wwwResponse.status}`);
   }
 
-  if (apexResponse.status !== 200) {
-    outputFindings.push(`apex root live check returned HTTP ${apexResponse.status}`);
+  if (![301, 308].includes(apexResponse.status)) {
+    outputFindings.push(`apex root must redirect to canonical www host, got HTTP ${apexResponse.status}`);
+  } else {
+    const location = apexResponse.headers.get('location');
+    const expectedLocation = new URL(apexUrl);
+    expectedLocation.hostname = new URL(wwwUrl).hostname;
+    if (location !== expectedLocation.toString()) {
+      outputFindings.push(`apex root redirect must target ${expectedLocation}, got ${location ?? '(missing)'}`);
+    }
   }
 
   const wwwHtml = await wwwResponse.text();
-  const apexHtml = await apexResponse.text();
-  const rootTitle = extractTitle(wwwHtml) || extractTitle(apexHtml);
+  const apexHtml = apexResponse.status === 200 ? await apexResponse.text() : '';
+  const rootTitle = extractTitle(wwwHtml);
 
   for (const marker of activeSite.rootRouting.forbiddenMarkers ?? []) {
     if (wwwHtml.includes(marker)) {
@@ -106,7 +116,13 @@ async function runLiveAssertions(activeSite, outputFindings) {
   }
 
   for (const concept of Object.values(activeSite.concepts)) {
-    const conceptUrl = new URL(concept.basePath, activeSite.brand.mainSiteUrl).toString();
+    // The guide root is intentionally redirected by the sidecar to the main
+    // course directory. Validate its configured flagship page instead; this
+    // keeps the routing gate aligned with the site's declared release target.
+    // The root redirect itself is covered by the dedicated route probes.
+    const conceptUrl = concept.key === 'guide'
+      ? (concept.quality?.flagshipUrls?.[1] ?? concept.quality?.flagshipUrls?.[0] ?? new URL(concept.basePath, activeSite.brand.mainSiteUrl).toString())
+      : new URL(concept.basePath, activeSite.brand.mainSiteUrl).toString();
     const conceptResponse = await fetch(conceptUrl);
 
     if (conceptResponse.status !== 200) {
@@ -123,12 +139,45 @@ async function runLiveAssertions(activeSite, outputFindings) {
       outputFindings.push(`${concept.key} concept page appears to be serving the root title instead of concept content`);
     }
 
-    if (canonicalHref && !canonicalHref.startsWith(conceptUrl)) {
-      outputFindings.push(`${concept.key} concept canonical must stay under ${conceptUrl}, got ${canonicalHref}`);
+    const expectedConceptPrefix = new URL(concept.basePath, activeSite.brand.mainSiteUrl).toString();
+    if (canonicalHref && !canonicalHref.startsWith(expectedConceptPrefix)) {
+      outputFindings.push(`${concept.key} concept canonical must stay under ${expectedConceptPrefix}, got ${canonicalHref}`);
     }
 
     if (ogSiteName && ogSiteName !== concept.siteName) {
       outputFindings.push(`${concept.key} concept og:site_name must be ${concept.siteName}, got ${ogSiteName}`);
+    }
+  }
+
+  await assertCanonicalAssetRedirects(apexUrl, wwwUrl, outputFindings);
+}
+
+async function assertCanonicalAssetRedirects(apexRootUrl, wwwRootUrl, outputFindings) {
+  const probes = [
+    '/assets/pages/my-courses-screen.js?root-routing-probe=1',
+    '/assets/course-releases/etablerer-2026-08-30-complete-content-r1.json?root-routing-probe=1',
+    '/courses/etablerer/90e3505d-e5fa-4ec8-87a5-c74bc0ce8209/2026.02.16/etablerer_lydbok_2026.02.16.mp3?root-routing-probe=1',
+    '/courses/skjenkebevilling-kunnskapsprove/232505db-0fef-4d96-9aee-d3a749420109/2026.02.16/skjenkebevilling-kunnskapsprove_lydbok_2026.02.16.mp3?root-routing-probe=1',
+    '/courses/salgsbevilling-kunnskapsprove/ea0f9fe2-4e2a-4de8-8cd3-1aee1b68c643/2026.02.16/salgsbevilling-kunnskapsprove_lydbok_2026.02.16.mp3?root-routing-probe=1',
+  ];
+
+  for (const path of probes) {
+    const apexProbeUrl = new URL(path, apexRootUrl);
+    const expectedUrl = new URL(path, wwwRootUrl).toString();
+    const response = await fetch(apexProbeUrl, { redirect: 'manual' });
+    if (![301, 308].includes(response.status)) {
+      outputFindings.push(`apex asset ${path} must redirect, got HTTP ${response.status}`);
+      continue;
+    }
+    if (response.headers.get('location') !== expectedUrl) {
+      outputFindings.push(
+        `apex asset ${path} must preserve path/query at ${expectedUrl}, got ${response.headers.get('location') ?? '(missing)'}`,
+      );
+    }
+
+    const canonicalResponse = await fetch(expectedUrl);
+    if (canonicalResponse.status !== 200) {
+      outputFindings.push(`canonical asset ${path} returned HTTP ${canonicalResponse.status}`);
     }
   }
 }
